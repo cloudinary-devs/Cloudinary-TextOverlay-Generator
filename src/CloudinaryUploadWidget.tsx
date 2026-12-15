@@ -1,66 +1,78 @@
-import { useEffect, useState, useCallback } from "react";
+import { useEffect, useRef, useState } from 'react';
+import { cloudName, uploadPreset } from './lib/cloudinary';
+
+const WIDGET_SCRIPT_ID = 'cloudinary-upload-widget';
+const WIDGET_SCRIPT_SRC = 'https://upload-widget.cloudinary.com/latest/global/all.js';
 
 interface Props {
-    setImage: React.Dispatch<React.SetStateAction<string>>;
-  }
-  
+  onUpload: (publicId: string) => void;
+}
 
-function CloudinaryUploadWidget({setImage}: Props) {
-  const [loaded, setLoaded] = useState(false);
-  const uwConfig = {
-    cloudName: "text-overlay",
-    uploadPreset: "upload-images",
-    sources: ["local"],
-    multiple: false,
-    tags: ["text-overlay"],
-  };
-
-  /**
-   * Load Cloudinary Upload Widget Script
-   */
+function CloudinaryUploadWidget({ onUpload }: Props) {
+  const [ready, setReady] = useState(() => Boolean(window.cloudinary));
+  const widgetRef = useRef<CloudinaryUploadWidget | null>(null);
+  // Keep the latest callback without re-creating the widget.
+  const onUploadRef = useRef(onUpload);
   useEffect(() => {
-    if (!loaded) {
-      const uwScript = document.getElementById("uw");
-      if (!uwScript) {
-        const script = document.createElement("script");
-        script.setAttribute("async", "");
-        script.setAttribute("id", "uw");
-        script.src = "https://upload-widget.cloudinary.com/global/all.js";
-        script.addEventListener("load", () => setLoaded(true));
-        document.body.appendChild(script);
-      } else {
-        setLoaded(true);
-      }
-    }
-  }, [loaded]);
+    onUploadRef.current = onUpload;
+  }, [onUpload]);
 
-  const initializeCloudinaryWidget = async () => {
-    if (loaded) {
-      try {
-        await window.cloudinary.openUploadWidget(uwConfig, processUploads);
-      } catch (error) {
-        console.log("failed", error);
-      }
+  // Load the widget script once.
+  useEffect(() => {
+    if (ready) return;
+    let script = document.getElementById(WIDGET_SCRIPT_ID) as HTMLScriptElement | null;
+    if (!script) {
+      script = document.createElement('script');
+      script.id = WIDGET_SCRIPT_ID;
+      script.src = WIDGET_SCRIPT_SRC;
+      script.async = true;
+      document.body.appendChild(script);
     }
-  };
+    const onLoad = () => setReady(true);
+    script.addEventListener('load', onLoad);
+    return () => script.removeEventListener('load', onLoad);
+  }, [ready]);
 
-  const processUploads = useCallback((error, result) => {
-    if (result?.event === "queues-end") {
-      console.log('result', result.info.files[0].name);
-      setImage(result.info.files[0].name as string);
-    }
-  }, []);
+  // Create the widget once the script is available.
+  useEffect(() => {
+    if (!ready || !window.cloudinary) return;
+    const widget = window.cloudinary.createUploadWidget(
+      {
+        cloudName,
+        uploadPreset,
+        sources: ['local', 'url', 'camera'],
+        multiple: false,
+        resourceType: 'image',
+        clientAllowedFormats: ['jpg', 'jpeg', 'png', 'webp', 'avif', 'heic'],
+        maxImageFileSize: 20_000_000,
+        tags: ['text-overlay'],
+      },
+      (error, result) => {
+        if (error) {
+          console.error('Cloudinary upload failed', error);
+          return;
+        }
+        // `public_id` is the asset's real identifier (it includes any folder),
+        // unlike the original file name.
+        if (result?.event === 'success') onUploadRef.current(result.info.public_id);
+      },
+    );
+    widgetRef.current = widget;
+    return () => {
+      void widget.destroy();
+      widgetRef.current = null;
+    };
+  }, [ready]);
 
   return (
-    <>
-      <button
-        id="upload_widget"
-        className="bg-blue-600 text-white hover:bg-blue-200 hover:text-black cursor-pointer h-[40px] rounded-lg w-full flex justify-center items-center "
-        onClick={initializeCloudinaryWidget}
-      >
-        Upload Image
-      </button>
-    </>
+    <button
+      type="button"
+      disabled={!ready}
+      className="bg-blue-600 text-white hover:bg-blue-700 disabled:opacity-50 cursor-pointer h-10 rounded-lg w-full"
+      onClick={() => widgetRef.current?.open()}
+    >
+      {ready ? 'Upload image' : 'Loading uploader…'}
+    </button>
   );
 }
 

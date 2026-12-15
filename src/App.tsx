@@ -1,44 +1,37 @@
-import React, { useState } from 'react';
+import { useState } from 'react';
 import LeftSideBar from './LeftSideBar';
 import Playground from './Playground';
+import { DEFAULT_SETTINGS, type OverlaySettings } from './lib/textOverlay';
+import { isConfigured } from './lib/cloudinary';
 
-export interface Settings {
-  text: string;
-  fontFamily: string;
-  color: string;
-  fontSize: number;
-  rotation?: number;
-  x: number;
-  y: number;
-  image: string | null;
-}
+export type UpdateSettings = (updated: Partial<OverlaySettings>) => void;
 
-const App: React.FC = () => {
-  const [settings, setSettings] = useState<Settings>({
-    text: 'Cloudinary',
-    fontFamily: 'Arial',
-    color: '#000000',
-    fontSize: 30,
-    x: 0,
-    y: 0,
-    image: null,
-  });
+function App() {
+  const [settings, setSettings] = useState<OverlaySettings>(DEFAULT_SETTINGS);
+  const [publicId, setPublicId] = useState<string | null>(null);
 
-  const [image, setImage] = useState('')
+  const updateSettings: UpdateSettings = (updated) =>
+    setSettings((prev) => ({ ...prev, ...updated }));
 
-  const updateSettings = (updated: Partial<Settings>) => {
-    setSettings((prev) => ({
-      ...prev,
-      ...updated,
-    }));
-  };
+  if (!isConfigured) {
+    return (
+      <main className="p-8 max-w-xl">
+        <h1 className="text-xl font-bold mb-2">Missing Cloudinary configuration</h1>
+        <p>
+          Copy <code>.env.example</code> to <code>.env</code>, set{' '}
+          <code>VITE_CLOUDINARY_CLOUD_NAME</code> and <code>VITE_CLOUDINARY_UPLOAD_PRESET</code>,
+          then restart <code>npm run dev</code>.
+        </p>
+      </main>
+    );
+  }
 
   return (
-    <div className="flex">
-      <LeftSideBar settings={settings} updateSettings={updateSettings} setImage={setImage} />
-      <Playground settings={settings} image={image}/>
+    <div className="flex min-h-screen">
+      <LeftSideBar settings={settings} updateSettings={updateSettings} onUpload={setPublicId} />
+      <Playground settings={settings} publicId={publicId} />
     </div>
   );
-};
+}
 
 export default App;
