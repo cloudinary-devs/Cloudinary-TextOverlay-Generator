@@ -1,96 +1,91 @@
-import React, { useRef, useMemo } from "react";
-import { Settings } from "./App";
-import { Cloudinary } from "@cloudinary/url-gen";
-import { AdvancedImage } from "@cloudinary/react";
-import { backgroundRemoval } from "@cloudinary/url-gen/actions/effect";
-import { source } from "@cloudinary/url-gen/actions/overlay";
-import { text as cloudinaryText } from "@cloudinary/url-gen/qualifiers/source";
-import { TextStyle } from "@cloudinary/url-gen/qualifiers/textStyle";
-import { Position } from "@cloudinary/url-gen/qualifiers";
-import { compass } from "@cloudinary/url-gen/qualifiers/gravity";
-import { fetch } from "@cloudinary/url-gen/qualifiers/source";
+import { useMemo, useState } from 'react';
+import { AdvancedImage } from '@cloudinary/react';
+import { buildDownloadUrl, buildPreviewImage } from './lib/cloudinary';
+import type { OverlaySettings } from './lib/textOverlay';
+import { useDebouncedValue } from './useDebouncedValue';
 
 interface PlaygroundProps {
-  settings: Settings;
-  image: string;
+  settings: OverlaySettings;
+  publicId: string | null;
 }
 
-const Playground: React.FC<PlaygroundProps> = ({ settings, image }) => {
-  const containerRef = useRef<HTMLDivElement>(null);
+/** Wait this long after the last edit before requesting a new rendition. */
+const PREVIEW_DEBOUNCE_MS = 400;
+const MAX_RETRIES = 4;
+const RETRY_BASE_MS = 2000;
 
-  // 1) Only initialize Cloudinary once
-  const cld = useMemo(
-    () =>
-      new Cloudinary({
-        cloud: { cloudName: "text-overlay" },
-      }),
-    []
+function Playground({ settings, publicId }: PlaygroundProps) {
+  const debounced = useDebouncedValue(settings, PREVIEW_DEBOUNCE_MS);
+
+  const preview = useMemo(
+    () => (publicId ? buildPreviewImage(publicId, debounced) : null),
+    [publicId, debounced],
+  );
+  const previewUrl = preview?.toURL() ?? null;
+  const downloadUrl = useMemo(
+    () => (publicId ? buildDownloadUrl(publicId, debounced) : null),
+    [publicId, debounced],
   );
 
-  // 2) Create the “top” image pipeline (background removal) separately
-  const topImage = useMemo(
-    () =>
-      cld
-        .image(image)
-        .effect(backgroundRemoval().fineEdges())
-        .format("png"),
-    [cld, image]
-  );
+  // Track which URL has finished loading so we can show a status while
+  // Cloudinary renders a new transformation. The first background removal on
+  // an asset can take several seconds and may answer with an error while it is
+  // still processing, so failed loads are retried with backoff.
+  const [loadedUrl, setLoadedUrl] = useState<string | null>(null);
+  const [failure, setFailure] = useState<{ url: string; attempts: number } | null>(null);
+  const attempts = failure?.url === previewUrl ? failure.attempts : 0;
+  const failed = attempts > MAX_RETRIES;
+  const rendering = previewUrl !== null && previewUrl !== loadedUrl && !failed;
 
-
-  // 3) Create a fresh “background + text overlay” pipeline on every relevant change
-  const backgroundWithText = useMemo(() => {
-    const img = cld.image(image);
-
-    // Apply overlay only if there’s text
-    if (settings.text) {
-      img.overlay(
-        source(
-          cloudinaryText(
-            settings.text,
-            new TextStyle(settings.fontFamily, settings.fontSize)
-          ).textColor(settings.color)
-        ).position(
-          new Position()
-            .gravity(compass("north_west"))
-            .offsetX(Math.round(settings.x))
-            .offsetY(Math.round(settings.y))
-        )
-      ).overlay(source(fetch(
-        topImage.toURL()
-      )));
-    }
-
-    return img;
-  }, [
-    cld,
-    image,
-    settings.text,
-    settings.fontFamily,
-    settings.fontSize,
-    settings.color,
-    settings.x,
-    settings.y,
-    topImage
-  ]);
-
+  const handleError = () => {
+    if (!previewUrl) return;
+    const next = attempts + 1;
+    window.setTimeout(
+      () => setFailure({ url: previewUrl, attempts: next }),
+      next > MAX_RETRIES ? 0 : RETRY_BASE_MS * next,
+    );
+  };
 
   return (
-    <div className="flex-1 p-5 flex justify-center items-center flex-col gap-4">
-      {image ? (
-        <div ref={containerRef} className="relative inline-block overflow-hidden">
-          <AdvancedImage
-            cldImg={backgroundWithText}
-            alt="Background with Text"
-            className="block max-w-full h-auto"
-          />
-        </div>
+    <main className="flex-1 p-5 flex justify-center items-center flex-col gap-4">
+      {preview && previewUrl ? (
+        <>
+          <div className="relative inline-block">
+            <AdvancedImage
+              // Bumping the key on a retry remounts the <img> to re-request the same URL;
+              // normal edits keep the key, so the old preview stays visible while the new one loads.
+              key={`attempt-${attempts}`}
+              cldImg={preview}
+              alt={`Uploaded image with the text "${settings.text}" placed behind the subject`}
+              className="block max-w-full max-h-[80vh] h-auto"
+              onLoad={() => setLoadedUrl(previewUrl)}
+              onError={handleError}
+            />
+            {rendering && (
+              <span className="absolute top-2 right-2 bg-black/70 text-white text-xs rounded px-2 py-1">
+                Rendering…
+              </span>
+            )}
+          </div>
+          {failed && (
+            <p className="text-red-600 text-sm">
+              Cloudinary could not render this combination. Try a different font or smaller values.
+            </p>
+          )}
+          {downloadUrl && (
+            <a
+              href={downloadUrl}
+              className="bg-blue-600 text-white hover:bg-blue-700 h-10 rounded-lg w-52 flex justify-center items-center"
+            >
+              Download full size
+            </a>
+          )}
+        </>
       ) : (
-        <p className="text-gray-500">Please upload an image.</p>
+        <p className="text-gray-500">Upload an image to start.</p>
       )}
-      { image && <a href={backgroundWithText.toURL()} target="_blank" className="bg-blue-600 text-white hover:bg-blue-200 hover:text-black cursor-pointer h-[40px] rounded-lg w-[200px] flex justify-center items-center">Download Image</a>}
-    </div>
+    </main>
   );
-};
+}
 
 export default Playground;
